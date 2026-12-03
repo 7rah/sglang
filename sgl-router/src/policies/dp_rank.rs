@@ -6,7 +6,9 @@
 //! First match wins: a sticky/session key hashes to a fixed rank, so router
 //! replicas agree without shared state; else the rank with the deepest cached
 //! prefix; else [`DpRankPolicy`] picks: the fewest router in-flight requests,
-//! or the worker's ranks in turn.
+//! or the worker's ranks in turn. Under `conversation_hash` the caller passes a
+//! key derived from the chat body when no header gives one, so conversations
+//! hash before the cached-prefix rule can herd them onto one rank.
 
 use crate::config::DpRankPolicy;
 use crate::workers::Worker;
@@ -95,5 +97,26 @@ mod tests {
         );
         let _busy = [0, 1, 3].map(|rank| w.dp_rank_guard(rank));
         assert_eq!(select_dp_rank(&w, None, &[], LEAST), Some(2));
+    }
+
+    #[test]
+    fn conversation_keys_spread_past_a_deep_prefix() {
+        use crate::policies::conversation_key::conversation_key;
+        let w = worker(4);
+        let mut counts = [0u32; 4];
+        for i in 0..4000 {
+            let body = format!(
+                r#"{{"messages":[{{"role":"system","content":"Shared system prompt"}},{{"role":"user","content":"task {i}"}}]}}"#
+            );
+            let key = conversation_key(body.as_bytes()).unwrap();
+            // Rank 2 holds the deepest prefix, as the first rank to cache the
+            // shared system prompt would; the key must still win.
+            let rank = select_dp_rank(&w, Some(&key), &[(2, 99)], DpRankPolicy::ConversationHash);
+            counts[rank.unwrap() as usize] += 1;
+        }
+        assert!(
+            counts.iter().all(|c| (900..=1100).contains(c)),
+            "{counts:?}"
+        );
     }
 }

@@ -5,8 +5,9 @@
 //! chat completions, completions, the native `/generate` endpoint, embeddings,
 //! classify and rerank.
 
-use crate::config::{ConflictPolicy, ParamSpec, SamplingField, SamplingOverrides};
+use crate::config::{ConflictPolicy, DpRankPolicy, ParamSpec, SamplingField, SamplingOverrides};
 use crate::discovery::ModelId;
+use crate::policies::conversation_key::conversation_key;
 use crate::policies::{has_caller_input_ids, request_tokens_for, RequestTokens};
 use crate::proxy::grpc::{sampling_value, RoutingView};
 use crate::server::app_context::AppContext;
@@ -121,6 +122,10 @@ pub(super) struct PreparedRequest {
     /// under PD only prefill computes the prompt, so its input logprobs go into
     /// decode's response.
     pub(super) merges_input_logprobs: bool,
+    /// Under `--dp-rank-policy conversation_hash`, the conversation key of the
+    /// client's own body, taken before a chat is lowered to `/generate`, whose
+    /// body no longer carries the messages.
+    pub(super) conversation_key: Option<String>,
 }
 
 impl PreparedRequest {
@@ -188,6 +193,12 @@ impl PreparedRequest {
                 }
             }
         }
+        // `conversation_hash` keys the conversation off the client's own body: once
+        // lowered to `/generate`, the forwarded body no longer carries the messages.
+        let conversation = (ctx.config.model.dp_aware
+            && ctx.config.model.dp_rank_policy == DpRankPolicy::ConversationHash)
+            .then(|| conversation_key(&body))
+            .flatten();
         // The fleet's sampling contract applies to the client's body on both routes.
         let sampling_defaults =
             resolve_sampling_defaults(&ctx.config.model.sampling_overrides, &fields, &ctx.metrics)?;
@@ -222,6 +233,7 @@ impl PreparedRequest {
             return Ok(Self {
                 responder: Some(responder),
                 media: fields.media,
+                conversation_key: conversation,
                 ..Self::generate_value(ctx, model, generate, None)?
             });
         }
@@ -272,6 +284,7 @@ impl PreparedRequest {
             sampling_defaults,
             responder: None,
             merges_input_logprobs: false,
+            conversation_key: conversation,
         })
     }
 
@@ -332,6 +345,7 @@ impl PreparedRequest {
             forwarding_booked: false,
             responder: None,
             merges_input_logprobs: false,
+            conversation_key: None,
             cache_namespace: cache_namespace(COMPLETIONS_PATH, &value),
             parsed_body: Some(value),
             sampling_defaults,
@@ -433,6 +447,7 @@ impl PreparedRequest {
             sampling_defaults: Vec::new(),
             responder: None,
             merges_input_logprobs: false,
+            conversation_key: None,
         })
     }
 
@@ -556,6 +571,7 @@ impl PreparedRequest {
             forwarding_booked: false,
             responder: None,
             merges_input_logprobs: false,
+            conversation_key: None,
             parsed_body: None,
             cache_namespace: CacheNamespace::default(),
             sampling_defaults,
@@ -594,6 +610,7 @@ impl PreparedRequest {
             sampling_defaults: Vec::new(),
             responder: None,
             merges_input_logprobs: false,
+            conversation_key: None,
         }
     }
 

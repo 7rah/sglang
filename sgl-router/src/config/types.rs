@@ -169,6 +169,12 @@ pub enum DpRankPolicy {
     /// The worker's ranks in turn.
     #[value(name = "round_robin")]
     RoundRobin,
+    /// Each conversation on a rank hashed from its opening (system prompt and
+    /// first user turn), ahead of the cached-prefix rule, so conversations spread
+    /// evenly and each keeps its cache. A sticky or session header still wins;
+    /// requests without a user turn, and decode ranks, use least_in_flight.
+    #[value(name = "conversation_hash")]
+    ConversationHash,
 }
 
 /// Role served by a static bucket.

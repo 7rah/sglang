@@ -7,6 +7,7 @@ use super::nonempty_header;
 use super::preparation::{
     append_fields, generate_room_id, generate_room_id_for_rank, BootstrapFields, PreparedRequest,
 };
+use crate::config::DpRankPolicy;
 use crate::discovery::{ModelId, WorkerId, WorkerMode};
 use crate::policies::dp_rank::select_dp_rank;
 use crate::proxy::grpc::{Additions, EngineRpc, GrpcResponse};
@@ -744,13 +745,26 @@ fn prompt_dp_rank(
         .into_iter()
         .flatten()
         .find_map(|name| nonempty_header(headers, name));
+    // A body-derived key stands in for a missing header, so each conversation
+    // keeps its rank and the shared template cannot herd every chat onto one.
+    let conversation = (key.is_none() && model.dp_rank_policy == DpRankPolicy::ConversationHash)
+        .then(|| request.conversation_key.as_deref())
+        .flatten();
+    let key = key.or(conversation);
     let prefix_depths = match (key, &ctx.dp_rank_prefix_provider, &request.tokens) {
         (None, Some(provider), Some(tokens)) => {
             provider.rank_depths(&tokens.ids, &request.cache_namespace, &worker.url)
         }
         _ => Vec::new(),
     };
-    select_dp_rank(worker, key, &prefix_depths, model.dp_rank_policy)
+    let rank = select_dp_rank(worker, key, &prefix_depths, model.dp_rank_policy);
+    tracing::debug!(
+        key = key.unwrap_or("-"),
+        derived = conversation.is_some(),
+        rank = ?rank,
+        "prompt dp rank"
+    );
+    rank
 }
 
 /// Under `--dp-aware` the router owns the rank: the header pins it for chat, and
