@@ -279,7 +279,9 @@ pub struct RoutingArgs {
     /// How --dp-aware picks a rank that no routing key or cached prefix decides.
     /// Defaults to least_in_flight; least_tokens needs the engine's
     /// --load-publish-endpoint feed. In PD mode this is the prefill rank; the
-    /// decode rank follows --decode-dp-rank-policy.
+    /// decode rank follows --decode-dp-rank-policy. conversation_hash instead
+    /// hashes each chat's opening to a rank before the cached-prefix rule,
+    /// spreading conversations evenly.
     #[arg(long, value_enum, requires = "dp_aware")]
     pub dp_rank_policy: Option<DpRankPolicy>,
 

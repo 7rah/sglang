@@ -7,7 +7,9 @@
 //! replicas agree without shared state; else the rank with the deepest cached
 //! prefix; else [`DpRankPolicy`] picks: the fewest router in-flight requests,
 //! the fewest KV tokens the rank is expected to hold by the engine's load
-//! feed, or the worker's ranks in turn.
+//! feed, or the worker's ranks in turn. Under `conversation_hash` the caller
+//! passes a key derived from the chat body when no header gives one, so
+//! conversations hash before the cached-prefix rule can herd them onto one rank.
 
 use crate::config::DpRankPolicy;
 use crate::state::load_monitor::engine_reported_load::RankLoad;
@@ -288,5 +290,33 @@ mod tests {
         // its three queued requests count at the other rank's 1000 each.
         let loads = [reading(0, 0, 3, newer), reading(1, 5_000, 5, newer)];
         assert_eq!(expected_rank_tokens(&w, &loads), [(0, 3_000), (1, 10_000)]);
+    }
+
+    #[test]
+    fn conversation_keys_spread_past_a_deep_prefix() {
+        use crate::policies::conversation_key::conversation_key;
+        let w = worker(4);
+        let mut counts = [0u32; 4];
+        for i in 0..4000 {
+            let body = format!(
+                r#"{{"messages":[{{"role":"system","content":"Shared system prompt"}},{{"role":"user","content":"task {i}"}}]}}"#
+            );
+            let key = conversation_key(body.as_bytes()).unwrap();
+            // Rank 2 holds the deepest prefix, as the first rank to cache the
+            // shared system prompt would; the key must still win.
+            let rank = select_dp_rank(
+                &w,
+                Some(&key),
+                &[(2, 99)],
+                None,
+                &[],
+                DpRankPolicy::ConversationHash,
+            );
+            counts[rank.unwrap() as usize] += 1;
+        }
+        assert!(
+            counts.iter().all(|c| (900..=1100).contains(c)),
+            "{counts:?}"
+        );
     }
 }

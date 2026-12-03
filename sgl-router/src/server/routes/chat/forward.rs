@@ -750,6 +750,12 @@ fn prompt_dp_rank(
         .into_iter()
         .flatten()
         .find_map(|name| nonempty_header(headers, name));
+    // A body-derived key stands in for a missing header, so each conversation
+    // keeps its rank and the shared template cannot herd every chat onto one.
+    let conversation = (key.is_none() && model.dp_rank_policy == DpRankPolicy::ConversationHash)
+        .then(|| request.conversation_key.as_deref())
+        .flatten();
+    let key = key.or(conversation);
     let placement = match (key, &ctx.dp_rank_prefix_provider, &request.tokens) {
         (None, Some(provider), Some(tokens)) => {
             provider.rank_depths(&tokens.ids, &request.cache_namespace, &worker.url)
@@ -770,6 +776,12 @@ fn prompt_dp_rank(
     {
         provider.record_rank(&tokens.ids, &request.cache_namespace, &worker.url, rank);
     }
+    tracing::debug!(
+        key = key.unwrap_or("-"),
+        derived = conversation.is_some(),
+        rank = ?rank,
+        "prompt dp rank"
+    );
     rank
 }
 

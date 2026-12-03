@@ -5,8 +5,11 @@
 //! chat completions, completions, the native `/generate` endpoint, embeddings,
 //! classify and rerank.
 
-use crate::config::{ConflictPolicy, ModelConfig, ParamSpec, SamplingField, SamplingOverrides};
+use crate::config::{
+    ConflictPolicy, DpRankPolicy, ModelConfig, ParamSpec, SamplingField, SamplingOverrides,
+};
 use crate::discovery::ModelId;
+use crate::policies::conversation_key::conversation_key;
 pub(super) use crate::proxy::grpc::BootstrapFields;
 use crate::proxy::grpc::{sampling_value, RoutingView};
 use crate::server::error::ApiError;
@@ -34,6 +37,8 @@ pub struct Preprocessor {
     sampling_overrides: SamplingOverrides,
     default_chat_template_kwargs: ChatTemplateKwargs,
     disable_input_ids_forwarding: bool,
+    /// `--dp-aware --dp-rank-policy conversation_hash`: key each chat by its opening.
+    derive_conversation_key: bool,
     metrics: Arc<MetricsRegistry>,
 }
 
@@ -48,6 +53,8 @@ impl Preprocessor {
             sampling_overrides: model.sampling_overrides.clone(),
             default_chat_template_kwargs: model.default_chat_template_kwargs.clone(),
             disable_input_ids_forwarding: model.disable_input_ids_forwarding,
+            derive_conversation_key: model.dp_aware
+                && model.dp_rank_policy == DpRankPolicy::ConversationHash,
             metrics,
         }
     }
@@ -287,6 +294,10 @@ pub(super) struct PreparedRequest {
     /// under PD only prefill computes the prompt, so its input logprobs go into
     /// decode's response.
     pub(super) merges_input_logprobs: bool,
+    /// Under `--dp-rank-policy conversation_hash`, the conversation key of the
+    /// client's own body, taken before a chat is lowered to `/generate`, whose
+    /// body no longer carries the messages.
+    pub(super) conversation_key: Option<String>,
 }
 
 impl Preprocessor {
@@ -312,6 +323,12 @@ impl Preprocessor {
                 }
             }
         }
+        // `conversation_hash` keys the conversation off the client's own body: once
+        // lowered to `/generate`, the forwarded body no longer carries the messages.
+        let conversation = self
+            .derive_conversation_key
+            .then(|| conversation_key(&body))
+            .flatten();
         // The fleet's sampling contract applies to the client's body on both routes.
         let sampling_defaults =
             resolve_sampling_defaults(&self.sampling_overrides, &fields, &self.metrics)?;
@@ -342,6 +359,7 @@ impl Preprocessor {
             return Ok(PreparedRequest {
                 responder: Some(responder),
                 media: fields.media,
+                conversation_key: conversation,
                 ..self.generate_value(model, generate, None)?
             });
         }
@@ -388,6 +406,7 @@ impl Preprocessor {
             sampling_defaults,
             responder: None,
             merges_input_logprobs: false,
+            conversation_key: conversation,
         })
     }
 
@@ -486,6 +505,7 @@ impl Preprocessor {
             sampling_defaults: Vec::new(),
             responder: None,
             merges_input_logprobs: false,
+            conversation_key: None,
         })
     }
 
@@ -613,6 +633,7 @@ impl Preprocessor {
             forwarding_booked: false,
             responder: None,
             merges_input_logprobs: false,
+            conversation_key: None,
             parsed_body: None,
             cache_namespace: CacheNamespace::default(),
             sampling_defaults,
@@ -670,6 +691,7 @@ impl PreparedRequest {
             sampling_defaults: Vec::new(),
             responder: None,
             merges_input_logprobs: false,
+            conversation_key: None,
         }
     }
 
