@@ -750,6 +750,17 @@ fn prompt_dp_rank(
     let conversation = (key.is_none() && model.dp_rank_policy == DpRankPolicy::ConversationHash)
         .then(|| request.conversation_key.as_deref())
         .flatten();
+    if let (Some(conversation), Some(ranks)) = (conversation, &ctx.dp_conversation_ranks) {
+        let picked = ranks.pick(worker, conversation);
+        tracing::debug!(
+            key = conversation,
+            derived = true,
+            rank = ?picked.map(|(rank, _)| rank),
+            binding = ?picked.map(|(_, binding)| binding),
+            "prompt dp rank"
+        );
+        return picked.map(|(rank, _)| rank);
+    }
     let key = key.or(conversation);
     let prefix_depths = match (key, &ctx.dp_rank_prefix_provider, &request.tokens) {
         (None, Some(provider), Some(tokens)) => {

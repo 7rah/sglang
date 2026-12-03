@@ -5,6 +5,7 @@ pub mod admission;
 pub mod buckets;
 pub mod cache_aware;
 pub mod conversation_key;
+pub mod conversation_ranks;
 pub mod decode;
 pub mod dp_rank;
 pub mod factory;

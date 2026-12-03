@@ -15,11 +15,12 @@ use crate::config::{
     default_proxy_request_timeout_secs, default_shutdown_drain_secs,
     default_stale_request_timeout_secs, resolve_mode, AffinityConfig, AffinityMode, BalancedBy,
     CacheAwareConfig, CachePrefixProvider, ChatRoutingKind, CircuitBreakerConfig, Config,
-    DecodePolicyKind, DiscoveryBackend, DpRankPolicy, EligibilityConfig, FilterKind, FusedTerm,
-    InflightLoadConfig, K8sDiscoveryConfig, K8sDiscoveryMode, KvIndexerEndpointConfig, LogFormat,
-    ModelConfig, ObservabilityConfig, PolicyKind, ProxyConfig, ServerConfig, SessionAffinityMode,
-    StaticUrlsDiscoveryConfig, StickyConfig, StickyFallbackKind, TokenizerBackend, TokenizerConfig,
-    DEFAULT_FUSE, DEFAULT_KV_BOOTSTRAP_FETCH_TIMEOUT_CAP_MS, DEFAULT_KV_BOOTSTRAP_TIMEOUT_MS,
+    DecodePolicyKind, DiscoveryBackend, DpConversationConfig, DpRankPolicy, EligibilityConfig,
+    FilterKind, FusedTerm, InflightLoadConfig, K8sDiscoveryConfig, K8sDiscoveryMode,
+    KvIndexerEndpointConfig, LogFormat, ModelConfig, ObservabilityConfig, PolicyKind, ProxyConfig,
+    ServerConfig, SessionAffinityMode, StaticUrlsDiscoveryConfig, StickyConfig, StickyFallbackKind,
+    TokenizerBackend, TokenizerConfig, DEFAULT_FUSE, DEFAULT_KV_BOOTSTRAP_FETCH_TIMEOUT_CAP_MS,
+    DEFAULT_KV_BOOTSTRAP_TIMEOUT_MS,
 };
 use crate::policies_reorg::admission::AdmissionLimits;
 use crate::policies_reorg::factory::AffinitySpec;
@@ -271,6 +272,26 @@ pub struct RoutingArgs {
     /// cached-prefix rule, spreading conversations evenly.
     #[arg(long, value_enum, requires = "dp_aware")]
     pub dp_rank_policy: Option<DpRankPolicy>,
+
+    /// conversation_hash: a new conversation may take a rank only while it stays
+    /// under this multiple of its fair share of in-flight requests. Defaults to 1.25.
+    #[arg(long, requires = "dp_aware")]
+    pub dp_conversation_load_cap: Option<f64>,
+
+    /// conversation_hash: a conversation leaves its rank only when that rank holds
+    /// more than this multiple of its fair share. Defaults to 2.0.
+    #[arg(long, requires = "dp_aware")]
+    pub dp_conversation_migrate_factor: Option<f64>,
+
+    /// conversation_hash: a rank with fewer in-flight requests than this keeps its
+    /// conversations whatever the ratio. Defaults to 16.
+    #[arg(long, requires = "dp_aware")]
+    pub dp_conversation_migrate_min: Option<usize>,
+
+    /// conversation_hash: forget a conversation's rank after this many idle
+    /// seconds. Defaults to 1800.
+    #[arg(long, requires = "dp_aware")]
+    pub dp_conversation_idle_secs: Option<u64>,
 
     /// Static bucket configuration JSON; the reorg schema with --chat-routing reorg.
     /// Omit to use the global candidate domain (default buckets with reorg).
@@ -645,6 +666,37 @@ impl Cli {
             .as_deref()
             .map(bearer)
             .transpose()?;
+        let defaults = DpConversationConfig::default();
+        let dp_conversation = DpConversationConfig {
+            load_cap: self
+                .routing
+                .dp_conversation_load_cap
+                .unwrap_or(defaults.load_cap),
+            migrate_factor: self
+                .routing
+                .dp_conversation_migrate_factor
+                .unwrap_or(defaults.migrate_factor),
+            migrate_min: self
+                .routing
+                .dp_conversation_migrate_min
+                .unwrap_or(defaults.migrate_min),
+            idle_secs: self
+                .routing
+                .dp_conversation_idle_secs
+                .unwrap_or(defaults.idle_secs),
+        };
+        anyhow::ensure!(
+            dp_conversation.load_cap >= 1.0,
+            "--dp-conversation-load-cap must be at least 1"
+        );
+        anyhow::ensure!(
+            dp_conversation.migrate_factor >= dp_conversation.load_cap,
+            "--dp-conversation-migrate-factor must be at least --dp-conversation-load-cap"
+        );
+        anyhow::ensure!(
+            dp_conversation.idle_secs > 0,
+            "--dp-conversation-idle-secs must be positive"
+        );
         let config = Config {
             server: ServerConfig {
                 host: self.server.host,
@@ -675,6 +727,7 @@ impl Cli {
                 decode_policy: self.routing.decode_policy,
                 dp_aware: self.routing.dp_aware,
                 dp_rank_policy: self.routing.dp_rank_policy.unwrap_or_default(),
+                dp_conversation,
                 bucket_config,
                 reorg_buckets,
                 reorg_admission,

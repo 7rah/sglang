@@ -171,10 +171,42 @@ pub enum DpRankPolicy {
     RoundRobin,
     /// Each conversation on a rank hashed from its opening (system prompt and
     /// first user turn), ahead of the cached-prefix rule, so conversations spread
-    /// evenly and each keeps its cache. A sticky or session header still wins;
-    /// requests without a user turn, and decode ranks, use least_in_flight.
+    /// evenly and each keeps its cache. A rank over --dp-conversation-load-cap
+    /// times its share passes new conversations on; a conversation keeps its
+    /// rank until that rank exceeds --dp-conversation-migrate-factor times its
+    /// share. A sticky or session header still wins; requests without a user
+    /// turn, and decode ranks, use least_in_flight.
     #[value(name = "conversation_hash")]
     ConversationHash,
+}
+
+/// `--dp-rank-policy conversation_hash` load bounds; see
+/// `policies::conversation_ranks`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DpConversationConfig {
+    /// A new conversation may take a rank only while it stays under this
+    /// multiple of its fair share of in-flight requests (>= 1).
+    pub load_cap: f64,
+    /// A conversation leaves its rank only when that rank holds more than this
+    /// multiple of its fair share (>= load_cap).
+    pub migrate_factor: f64,
+    /// A rank with fewer in-flight requests than this keeps its conversations
+    /// whatever the ratio: moving one re-prefills its whole history, which only
+    /// pays off once the rank is really busy.
+    pub migrate_min: usize,
+    /// Forget a conversation's rank after this many idle seconds.
+    pub idle_secs: u64,
+}
+
+impl Default for DpConversationConfig {
+    fn default() -> Self {
+        Self {
+            load_cap: 1.25,
+            migrate_factor: 2.0,
+            migrate_min: 16,
+            idle_secs: 1800,
+        }
+    }
 }
 
 /// Role served by a static bucket.
@@ -405,6 +437,8 @@ pub struct ModelConfig {
     pub dp_aware: bool,
     /// Rank choice under `dp_aware` when no routing key or cached prefix decides it.
     pub dp_rank_policy: DpRankPolicy,
+    /// Load bounds for `dp_rank_policy: conversation_hash`.
+    pub dp_conversation: DpConversationConfig,
     /// Optional static bucket configuration. `None` uses the global domain.
     pub bucket_config: Option<BucketConfig>,
     /// Reorg `--bucket-config`; `None` builds the default plain and P/D buckets.

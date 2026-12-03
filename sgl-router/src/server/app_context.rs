@@ -4,6 +4,7 @@
 use crate::buckets_reorg::BucketResolver;
 use crate::config::Config;
 use crate::discovery::ModelId;
+use crate::policies::conversation_ranks::ConversationRanks;
 
 use crate::policies::buckets::BucketSelector;
 use crate::policies::PolicyRegistry;
@@ -74,6 +75,8 @@ pub struct AppContext {
     pub radix_tree_prefix_provider: Option<RadixTreePrefixProvider>,
     /// Local KV tree for `--dp-aware` rank selection, under any policy.
     pub dp_rank_prefix_provider: Option<RadixTreePrefixProvider>,
+    /// Bounded-load conversation ranks under `--dp-rank-policy conversation_hash`.
+    pub dp_conversation_ranks: Option<Arc<ConversationRanks>>,
     pub block_size_oracle: Arc<BlockSizeOracle>,
     /// Read-only handles `/metrics` pulls the KV storage-tier series from on
     /// scrape. `None` when this router maintains no local tree (external
@@ -145,6 +148,7 @@ impl AppContext {
             prefix_index: None,
             radix_tree_prefix_provider: None,
             dp_rank_prefix_provider: None,
+            dp_conversation_ranks: None,
             block_size_oracle: BlockSizeOracle::new(),
             kv_metrics: None,
             kv_index: None,
@@ -222,6 +226,7 @@ impl AppContext {
                     decode_policy: Default::default(),
                     dp_aware: false,
                     dp_rank_policy: Default::default(),
+                    dp_conversation: Default::default(),
                     bucket_config: None,
                     reorg_buckets: None,
                     reorg_admission: Default::default(),
@@ -254,6 +259,7 @@ impl AppContext {
             prefix_index: None,
             radix_tree_prefix_provider: None,
             dp_rank_prefix_provider: None,
+            dp_conversation_ranks: None,
             block_size_oracle: BlockSizeOracle::new(),
             kv_metrics: None,
             kv_index: None,

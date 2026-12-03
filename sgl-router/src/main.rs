@@ -4,6 +4,8 @@
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
 use sgl_kv_indexer::{GrpcPrefixIndex, PrefixIndex, PrefixIndexConfig};
+use sgl_router::config::DpRankPolicy;
+use sgl_router::policies::conversation_ranks::ConversationRanks;
 use sgl_router::{
     config::{
         CachePrefixProvider, ChatRoutingKind, Cli, Config, DiscoveryBackend,
@@ -401,6 +403,9 @@ fn build_app_context(
     app_context.dp_rank_prefix_provider = (config.model.dp_aware
         && external_kv_indexer_client.is_none())
     .then(|| RadixTreePrefixProvider::new(engine_state.tree(), Arc::clone(&block_size_oracle)));
+    app_context.dp_conversation_ranks = (config.model.dp_aware
+        && config.model.dp_rank_policy == DpRankPolicy::ConversationHash)
+        .then(|| Arc::new(ConversationRanks::new(&config.model.dp_conversation)));
     app_context.prefix_index = external_kv_indexer_client;
     app_context.radix_tree_prefix_provider = (config.model.policy == PolicyKind::CacheAware
         && config
